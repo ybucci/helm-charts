@@ -46,6 +46,11 @@ HOSTNAME_ANNOTATION = f'{EXTERNAL_DNS_ANNOTATION_PREFIX}hostname'
 TARGET_ANNOTATION = f'{EXTERNAL_DNS_ANNOTATION_PREFIX}target'
 CLOUDFLARE_PROXIED_ANNOTATION = f'{EXTERNAL_DNS_ANNOTATION_PREFIX}cloudflare-proxied'
 
+# Opt-out per route: when a route carries this annotation set to "true", the controller
+# never touches its target (nor cloudflare-proxied), so a hand-written
+# external-dns target (e.g. pointing at a single node) is preserved.
+SKIP_TARGET_ANNOTATION = 'traefik.io/skip-target'
+
 active_api_groups = []  # Will be populated at startup
 # {api_group: [plural, ...]} - which route kinds exist per detected API group
 active_resources = {}
@@ -110,6 +115,9 @@ sys.stderr = FilteredStderr(sys.stderr)
 # 1. If the route has "traefik.io/load-balancer-type" annotation, use that service directly
 # 2. If the route annotations match any service's annotation patterns, use highest priority match
 # 3. Otherwise, use the service with highest priority (lowest number)
+#
+# Opt-out: annotate a route with traefik.io/skip-target: "true" and the controller leaves its
+# external-dns target alone (useful to pin a host to a single node).
 #
 # Supported route kinds: IngressRoute, IngressRouteTCP and IngressRouteUDP.
 # TCP/UDP routes are only processed when they carry an
@@ -414,6 +422,11 @@ def update_ingress_route(name, namespace, hostname, service_type, plural="ingres
     # If we get here, all API groups failed
     return False
 
+def should_skip_target(item):
+    """True when the route opted out of target management via traefik.io/skip-target=true."""
+    annotations = item.get('metadata', {}).get('annotations', {}) or {}
+    return str(annotations.get(SKIP_TARGET_ANNOTATION, '')).lower() == 'true'
+
 def has_required_hostname(item, plural):
     """IngressRouteTCP matches on HostSNI (often HostSNI(`*`)) and IngressRouteUDP has
     no host matcher at all, so external-dns has no hostname to derive from the rule.
@@ -447,6 +460,10 @@ def sync_all_ingress_routes(service_type, new_hostname):
                     if determined_type != service_type:
                         continue
 
+                    if should_skip_target(item):
+                        logger.debug(f"Skipping {kind_for_plural(plural)} {namespace}/{name}: {SKIP_TARGET_ANNOTATION}=true")
+                        continue
+
                     if not has_required_hostname(item, plural):
                         logger.debug(f"Skipping {kind_for_plural(plural)} {namespace}/{name}: no {HOSTNAME_ANNOTATION} annotation")
                         continue
@@ -471,6 +488,10 @@ def handle_ingressroute_event(name, namespace, body, api_group, plural="ingressr
 
     kind = kind_for_plural(plural)
     logger.debug(f"Event received for {kind}: {namespace}/{name} (API group: {api_group})")
+
+    if should_skip_target(body):
+        logger.debug(f"Skipping {kind} {namespace}/{name}: {SKIP_TARGET_ANNOTATION}=true")
+        return
 
     if not has_required_hostname(body, plural):
         logger.debug(f"Skipping {kind} {namespace}/{name}: no {HOSTNAME_ANNOTATION} annotation")
@@ -698,6 +719,10 @@ def sync_all_existing_ingress_routes():
                 for item in ingress_routes.get('items', []):
                     name = item['metadata']['name']
                     namespace = item['metadata']['namespace']
+
+                    if should_skip_target(item):
+                        logger.debug(f"Initial sync: skipping {kind_for_plural(plural)} {namespace}/{name}: {SKIP_TARGET_ANNOTATION}=true")
+                        continue
 
                     if not has_required_hostname(item, plural):
                         logger.debug(f"Initial sync: skipping {kind_for_plural(plural)} {namespace}/{name}: no {HOSTNAME_ANNOTATION} annotation")

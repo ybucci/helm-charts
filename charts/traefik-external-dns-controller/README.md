@@ -164,6 +164,10 @@ The controller uses the following logic to select which service to use for each 
 3. **Default Service**: Use the service marked with `default: true`
 4. **Fallback**: If no default is specified, use the first service in the configuration
 
+**Opt-out per route**: annotate a route with `traefik.io/skip-target: "true"` and the controller never touches its
+`external-dns.../target` (nor `cloudflare-proxied`), so a hand-written target is preserved. Useful to pin a host to
+a single node, e.g. when the source IP must be preserved on a multi-node cluster.
+
 **Important**: The controller **does not** automatically add `traefik.io/load-balancer-type` annotations to avoid override loops. This allows the logic to work consistently across multiple runs.
 
 ### IngressRoute Annotations
